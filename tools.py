@@ -252,6 +252,40 @@ def suggest_meals() -> str:
     return "\n".join(lines)
 
 
+def suggest_meals_with_calorie_context() -> str:
+    """오늘 섭취 칼로리를 고려해 냉장고 재료 기반 메뉴를 추천."""
+    today = date.today().isoformat()
+    with get_conn() as conn:
+        inv = {r["item"]: r["quantity"]
+               for r in conn.execute("SELECT item, quantity FROM fridge").fetchall()}
+        rows = conn.execute(
+            "SELECT calories FROM meal_log WHERE date(logged_at) = ?", (today,)
+        ).fetchall()
+
+    total = sum(r["calories"] for r in rows if r["calories"])
+    available = [(meal, RECIPE_CALORIES.get(meal, 0))
+                 for meal, ingredients in RECIPES.items()
+                 if all(inv.get(ing, 0) >= qty for ing, qty in ingredients.items())]
+
+    if not available:
+        return "🍽️ 칼로리 고려 저녁 추천\n현재 재료로 만들 수 있는 메뉴가 없어요. 장보기 리스트를 먼저 확인해보세요."
+
+    if total >= 2500:
+        candidates = sorted(available, key=lambda item: item[1])
+        note = f"오늘 이미 {total}kcal를 기록해서, 가능한 메뉴 중 가벼운 순서로 추천할게요."
+    elif total < 1500:
+        candidates = sorted(available, key=lambda item: item[1], reverse=True)
+        note = f"오늘 {total}kcal로 아직 부족한 편이라, 든든한 메뉴를 우선 추천할게요."
+    else:
+        candidates = sorted(available, key=lambda item: abs(item[1] - 500))
+        note = f"오늘 {total}kcal로 무난한 편이라, 500kcal 안팎 메뉴를 추천할게요."
+
+    lines = ["🍽️ 칼로리 고려 저녁 추천", note]
+    for meal, cal in candidates[:3]:
+        lines.append(f"  • {meal} (~{cal}kcal)")
+    return "\n".join(lines)
+
+
 def get_shopping_list() -> str:
     """기본 재료 기준 부족한 항목 장보기 리스트."""
     ESSENTIALS = {

@@ -76,6 +76,10 @@ class TestNLUHarness(unittest.TestCase):
         self.conn.execute("INSERT INTO sleep_log (hours, quality) VALUES (?, ?)", (hours, quality))
         self.conn.commit()
 
+    def _add_meal_log(self, meal, calories):
+        self.conn.execute("INSERT INTO meal_log (meal, calories) VALUES (?, ?)", (meal, calories))
+        self.conn.commit()
+
     def _get_meal_log_count(self, meal_name):
         row = self.conn.execute("SELECT COUNT(*) as count FROM meal_log WHERE meal = ?", (meal_name,)).fetchone()
         return row["count"] if row else 0
@@ -382,3 +386,18 @@ class TestNLUHarness(unittest.TestCase):
         self.assertEqual(self._get_todo_count(done=0), initial_todo_count + 1)
         last_todo_date = self.conn.execute("SELECT due_date FROM todos WHERE task = '과제' ORDER BY created_at DESC LIMIT 1").fetchone()[0]
         self.assertEqual(last_todo_date, day_after_tomorrow_iso)
+
+    def test_calorie_aware_dinner_recommendation(self):
+        self._add_fridge_item("계란", 10)
+        self._add_fridge_item("밥", 5)
+        self._add_fridge_item("양파", 5)
+        self._add_fridge_item("김치", 5)
+        self._add_fridge_item("라면", 5)
+        self._add_meal_log("라면", 3000)
+
+        response = self.agent.send("칼로리를 고려해서 저녁메뉴를 추천해봐")
+
+        self._assert_no_llm_fallback(response)
+        self.assertIn("칼로리 고려 저녁 추천", response)
+        self.assertIn("가벼운", response)
+        self.assertNotEqual(response.splitlines()[0], "🔥 오늘 칼로리")

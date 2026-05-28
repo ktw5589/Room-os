@@ -2,7 +2,7 @@ import re
 from datetime import date, timedelta
 from tools import (
     add_to_fridge, remove_from_fridge, get_fridge_status, cook_meal,
-    suggest_meals, log_meal_calories, get_today_calories, get_shopping_list,
+    suggest_meals, suggest_meals_with_calorie_context, log_meal_calories, get_today_calories, get_shopping_list,
     log_cleaning, get_cleaning_status, suggest_cleaning,
     log_laundry, get_laundry_status,
     add_package, mark_package_arrived, get_packages,
@@ -371,6 +371,10 @@ def _detect_intent(msg: str) -> str:
     if any(w in msg for w in ["샀어", "사왔어", "구매했어", "샀다", "장봐왔어", "사 왔어", "들여왔어"]):
         return "purchase"
 
+    # 칼로리를 고려한 메뉴 추천은 조회가 아니라 추천 의도입니다.
+    if "칼로리" in msg and any(w in msg for w in ["추천", "메뉴", "저녁", "점심", "아침", "먹을까"]):
+        return "suggest_meal"
+
     # 칼로리 조회 — "먹었어" 포함 문장보다 먼저 체크
     if any(w in msg for w in ["칼로리", "오늘 먹은 거", "식사 기록 보여"]):
         return "calories"
@@ -712,6 +716,8 @@ class RuleBasedAgent:
             for meal in RECIPES:
                 if meal in msg:
                     return _check_recipe_ingredients(meal)
+            if "칼로리" in msg:
+                return suggest_meals_with_calorie_context() + f"\n\n{get_today_calories()}"
             return suggest_meals() + f"\n\n{get_today_calories()}"
 
         if intent == "recipe_check":
