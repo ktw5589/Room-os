@@ -1,4 +1,5 @@
 .env
+.venv/
 room.db
 __pycache__/
 *.pyc
