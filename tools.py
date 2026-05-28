@@ -822,3 +822,71 @@ def generate_report(period: str = "daily") -> str:
         f"📝  할 일 {todos_done}/{todos_all} 완료",
     ]
     return "\n".join(lines)
+
+
+def get_today_recommendations() -> str:
+    """현재 SQLite 상태를 바탕으로 오늘 할 만한 액션 3개 추천."""
+    recommendations: list[str] = []
+    today = date.today()
+
+    with get_conn() as conn:
+        expiring = conn.execute(
+            "SELECT item, quantity, unit, expiry_date FROM fridge WHERE expiry_date IS NOT NULL ORDER BY expiry_date LIMIT 3"
+        ).fetchall()
+        sleep_avg = conn.execute(
+            "SELECT AVG(hours) as avg_hours FROM sleep_log WHERE date(logged_at) >= ?",
+            ((today - timedelta(days=7)).isoformat(),),
+        ).fetchone()["avg_hours"]
+        monthly_expense = conn.execute(
+            "SELECT SUM(amount) as total FROM expenses WHERE date(logged_at) >= ?",
+            (today.replace(day=1).isoformat(),),
+        ).fetchone()["total"] or 0
+        todo = conn.execute(
+            "SELECT task, due_date FROM todos WHERE done = 0 ORDER BY due_date, created_at LIMIT 1"
+        ).fetchone()
+        last_bathroom = conn.execute(
+            "SELECT cleaned_at FROM cleaning_log WHERE room = '화장실' ORDER BY cleaned_at DESC LIMIT 1"
+        ).fetchone()
+
+    for row in expiring:
+        if not row["expiry_date"]:
+            continue
+        days_left = (date.fromisoformat(row["expiry_date"]) - today).days
+        if days_left <= 3:
+            recommendations.append(
+                f"{row['item']} 유통기한이 {days_left}일 남았습니다. 오늘 메뉴에 먼저 활용해보세요."
+            )
+            break
+
+    if last_bathroom:
+        cleaned_at = datetime.fromisoformat(last_bathroom["cleaned_at"])
+        days = (datetime.now() - cleaned_at).days
+        if days >= 5:
+            recommendations.append(f"화장실 청소 후 {days}일이 지났습니다. 오늘 10분 청소를 권장합니다.")
+    else:
+        recommendations.append("화장실 청소 기록이 없습니다. 첫 청소 기록을 남겨보세요.")
+
+    if sleep_avg and sleep_avg < 6.5:
+        recommendations.append(f"최근 평균 수면이 {sleep_avg:.1f}시간입니다. 오늘은 가벼운 식사와 빠른 취침을 추천합니다.")
+
+    if monthly_expense >= 300000:
+        recommendations.append(f"이번 달 지출이 {int(monthly_expense):,}원입니다. 냉장고 재료를 먼저 확인해 식비를 줄여보세요.")
+
+    if todo:
+        due = f" (기한: {todo['due_date']})" if todo["due_date"] else ""
+        recommendations.append(f"미완료 할 일이 있습니다: {todo['task']}{due}")
+
+    defaults = [
+        "냉장고 상태를 확인하고 유통기한이 가까운 재료부터 사용해보세요.",
+        "오늘 한 가지 생활 기록을 남겨보세요. 수면, 지출, 청소 중 하나면 충분합니다.",
+        "이번 주 지출과 수면을 함께 확인해 생활 리듬을 점검해보세요.",
+    ]
+    for item in defaults:
+        if len(recommendations) >= 3:
+            break
+        recommendations.append(item)
+
+    lines = ["오늘의 추천 액션:"]
+    for idx, item in enumerate(recommendations[:3], 1):
+        lines.append(f"{idx}. {item}")
+    return "\n".join(lines)

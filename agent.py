@@ -14,7 +14,7 @@ from tools import (
     add_todo, complete_todo, get_todos,
     log_sleep, get_sleep_summary,
     log_trash, get_trash_status,
-    generate_report,
+    generate_report, get_today_recommendations,
     RECIPES, ITEM_CALORIES, RECIPE_CALORIES,
     EXPIRY_MAP, EXERCISE_CALORIES_PER_MIN, EXPENSE_CATEGORIES,
 )
@@ -389,6 +389,8 @@ def _detect_intent(msg: str) -> str:
         return "supply_status"
     if any(w in msg for w in ["요약", "보고서", "정리해줘", "리포트", "하루 요약", "오늘 요약"]):
         return "report"
+    if any(w in msg for w in ["오늘 추천", "오늘의 추천", "recommendation", "추천 액션"]):
+        return "recommendation"
     if any(w in msg for w in ["도움말", "뭐 할 수 있어", "기능", "어떻게 사용", "사용법"]):
         return "help"
 
@@ -437,7 +439,7 @@ def _detect_intent_with_confidence(msg: str) -> tuple[str, float]:
         return intent, 0.95
     if intent in normal_confidence:
         return intent, 0.85
-    if intent in {"suggest_meal", "recipe_check", "report"}:
+    if intent in {"suggest_meal", "recipe_check", "report", "recommendation"}:
         return intent, 0.85
     return intent, 0.65
 
@@ -673,6 +675,9 @@ class RuleBasedAgent:
             period = "weekly" if any(w in msg for w in ["주간", "이번 주", "이번주", "한 주"]) else "daily"
             return generate_report(period)
 
+        if intent == "recommendation":
+            return get_today_recommendations()
+
         if intent == "help":
             return self._help()
 
@@ -692,13 +697,19 @@ class RuleBasedAgent:
         return '잘 이해 못 했어요. "도움말" 이라고 하면 사용법을 알려드릴게요!'
 
     def _llm_fallback_placeholder(self, msg: str, intent: str, confidence: float) -> str:
-        """Temporary safe fallback until Gemini routing is connected."""
-        return (
-            "🤖 이 요청은 LLM fallback으로 넘길 수 있는 애매한 문장으로 판단했어요.\n"
-            f"현재 감지된 intent: {intent} / confidence: {confidence:.2f}\n\n"
-            "아직 Gemini 연결 전이라 기존 데이터는 수정하지 않았습니다.\n"
-            "다음 단계에서 Gemini JSON 해석과 안전한 action handler를 연결할게요."
-        )
+        """Route ambiguous requests through the optional Gemini fallback."""
+        from llm_agent import infer_llm_action
+        from llm_actions import handle_llm_action
+
+        action = infer_llm_action(msg)
+        if action.get("intent") == "unknown":
+            return (
+                "🤖 LLM fallback으로 넘길 수 있는 문장이지만 지금은 처리하지 않았어요.\n"
+                f"rule intent: {intent} / confidence: {confidence:.2f}\n"
+                f"fallback reason: {action.get('error', 'unknown')}\n\n"
+                "기존 rule-based 기능은 그대로 동작합니다. 더 구체적으로 말해주면 바로 처리할게요."
+            )
+        return handle_llm_action(action, msg)
 
     def _help(self) -> str:
         return """🏠 ROOM-OS 사용법
