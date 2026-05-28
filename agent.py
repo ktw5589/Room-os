@@ -402,6 +402,46 @@ def _detect_intent(msg: str) -> str:
     return "unknown"
 
 
+def _detect_intent_with_confidence(msg: str) -> tuple[str, float]:
+    """Return the existing rule-based intent with a conservative confidence.
+
+    This keeps the current NLU behavior intact while creating a routing point
+    for an optional LLM fallback. The LLM path is only considered for unknown
+    or broad/ambiguous advisory requests.
+    """
+    intent = _detect_intent(msg)
+    if intent == "unknown":
+        return intent, 0.0
+
+    high_confidence = {
+        "purchase", "cook", "consume", "cleaning", "laundry",
+        "package_add", "package_arrived", "bill_pay", "bill_add",
+        "expense_add", "income_add", "exercise_log", "supply_add",
+        "supply_use", "todo_add", "todo_done", "sleep_log", "trash_log",
+    }
+    normal_confidence = {
+        "fridge_status", "cleaning_status", "cleaning_suggest",
+        "laundry_status", "package_status", "bill_status",
+        "expense_summary", "income_status", "exercise_summary",
+        "supply_status", "todo_list", "sleep_summary", "trash_status",
+        "expiry_check", "shopping", "calories", "help",
+    }
+
+    ambiguous_words = [
+        "조언", "패턴", "생활패턴", "같이 보고", "종합", "추천해줘",
+        "빨리 먹어야", "가볍게", "피곤", "상태 알려줘", "많이 쓴",
+    ]
+    if any(word in msg for word in ambiguous_words):
+        return intent, 0.65
+    if intent in high_confidence:
+        return intent, 0.95
+    if intent in normal_confidence:
+        return intent, 0.85
+    if intent in {"suggest_meal", "recipe_check", "report"}:
+        return intent, 0.85
+    return intent, 0.65
+
+
 # ══════════════════════════════════════════════════════════════
 #  에이전트
 # ══════════════════════════════════════════════════════════════
@@ -409,7 +449,9 @@ def _detect_intent(msg: str) -> str:
 class RuleBasedAgent:
     def send(self, message: str) -> str:
         msg = message.strip()
-        intent = _detect_intent(msg)
+        intent, confidence = _detect_intent_with_confidence(msg)
+        if confidence < 0.85 or intent == "unknown":
+            return self._llm_fallback_placeholder(msg, intent, confidence)
         return self._handle(intent, msg)
 
     def _handle(self, intent: str, msg: str) -> str:  # noqa: C901
@@ -648,6 +690,15 @@ class RuleBasedAgent:
         if hints:
             return "잘 이해 못 했어요. 이런 뜻인가요?\n\n" + "\n".join(hints) + '\n\n"도움말" 이라고 하면 전체 기능을 볼 수 있어요.'
         return '잘 이해 못 했어요. "도움말" 이라고 하면 사용법을 알려드릴게요!'
+
+    def _llm_fallback_placeholder(self, msg: str, intent: str, confidence: float) -> str:
+        """Temporary safe fallback until Gemini routing is connected."""
+        return (
+            "🤖 이 요청은 LLM fallback으로 넘길 수 있는 애매한 문장으로 판단했어요.\n"
+            f"현재 감지된 intent: {intent} / confidence: {confidence:.2f}\n\n"
+            "아직 Gemini 연결 전이라 기존 데이터는 수정하지 않았습니다.\n"
+            "다음 단계에서 Gemini JSON 해석과 안전한 action handler를 연결할게요."
+        )
 
     def _help(self) -> str:
         return """🏠 ROOM-OS 사용법
