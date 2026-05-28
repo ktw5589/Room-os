@@ -437,10 +437,12 @@ def _detect_intent_with_confidence(msg: str) -> tuple[str, float]:
         "조언", "패턴", "생활패턴", "같이 보고", "종합", "추천해줘",
         "빨리 먹어야", "가볍게", "피곤", "상태 알려줘", "많이 쓴",
     ]
-    if any(word in msg for word in ambiguous_words):
-        return intent, 0.65
     if intent in high_confidence:
         return intent, 0.95
+    if intent == "cleaning_suggest":
+        return intent, 0.85
+    if any(word in msg for word in ambiguous_words):
+        return intent, 0.65
     if intent in normal_confidence:
         return intent, 0.85
     if intent in {"suggest_meal", "recipe_check", "report", "recommendation"}:
