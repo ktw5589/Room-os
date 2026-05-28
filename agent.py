@@ -77,6 +77,13 @@ def _parse_items(text: str) -> list[tuple[str, float, str, int]]:
     return results
 
 
+def _find_recipe(text: str) -> str:
+    for meal in sorted(RECIPES, key=len, reverse=True):
+        if meal in text:
+            return meal
+    return ""
+
+
 def _parse_amount(text: str) -> int:
     m = re.search(r'(\d+)\s*만\s*(\d{1,4})?\s*원?', text)
     if m:
@@ -275,7 +282,7 @@ def _detect_intent(msg: str) -> str:
 
     # 요리/레시피 (요리 동사)
     if any(w in msg for w in ["만들어 먹", "해먹었", "요리했어", "볶아 먹", "구워 먹", "끓여 먹",
-                               "만들었어", "조리했어", "해먹음", "만들어 먹음"]):
+                               "만들었어", "조리했어", "해먹음", "만들어 먹음", "요리해 먹"]):
         return "cook"
 
     # 청소 추천
@@ -338,8 +345,10 @@ def _detect_intent(msg: str) -> str:
     if re.search(r'얼마나\s*먹었|얼마\s*먹었|몇\s*칼로리', msg):
         return "calories"
 
-    # 소비/식사 (먹었어/마셨어)
-    if any(w in msg for w in ["먹었어", "먹었다", "마셨어", "다 먹었", "먹음", "먹었음", "소비했어"]):
+    # 소비/식사 (먹었어/먹을게/마셨어)
+    if _find_recipe(msg) and any(w in msg for w in ["먹을게", "먹을께", "먹었어", "먹었다", "먹음", "먹었음"]):
+        return "consume"
+    if any(w in msg for w in ["먹었어", "먹었다", "먹을게", "먹을께", "마셨어", "다 먹었", "먹음", "먹었음", "소비했어"]):
         return "consume"
 
     # 지출
@@ -482,13 +491,17 @@ class RuleBasedAgent:
 
         # ── 요리 ─────────────────────────────────────────────
         if intent == "cook":
-            for meal in RECIPES:
-                if meal in msg:
-                    return cook_meal(meal) + f"\n\n{get_today_calories()}"
+            meal = _find_recipe(msg)
+            if meal:
+                return cook_meal(meal) + f"\n\n{get_today_calories()}"
             return "어떤 요리를 하셨나요? 레시피 이름을 포함해 말해주세요.\n예) '계란 볶음밥 만들어 먹었어'"
 
         # ── 소비 ─────────────────────────────────────────────
         if intent == "consume":
+            meal = _find_recipe(msg)
+            if meal and (" " in meal or any(w in msg for w in ["요리", "만들", "해먹", "볶아", "끓여", "구워"])):
+                return cook_meal(meal) + f"\n\n{get_today_calories()}"
+
             items = _parse_items(msg)
             if items:
                 lines = [remove_from_fridge(item, qty) for item, qty, _, _ in items]
@@ -498,9 +511,8 @@ class RuleBasedAgent:
                         log_meal_calories(item, int(cal * qty))
                 return "\n".join(lines) + f"\n\n{get_today_calories()}"
 
-            for meal in RECIPES:
-                if meal in msg:
-                    return cook_meal(meal) + f"\n\n{get_today_calories()}"
+            if meal:
+                return cook_meal(meal) + f"\n\n{get_today_calories()}"
             for meal, cal in RECIPE_CALORIES.items():
                 if meal in msg:
                     log_meal_calories(meal, cal)
