@@ -53,6 +53,10 @@ def _parse_qty(text: str) -> float:
     return 1.0
 
 
+def _normalize_item_name(item: str) -> str:
+    return re.sub(r'(을|를|은|는|이|가)$', '', item.strip())
+
+
 def _parse_items(text: str) -> list[tuple[str, float, str, int]]:
     results = []
     unit_pat = "|".join(UNITS)
@@ -63,7 +67,7 @@ def _parse_items(text: str) -> list[tuple[str, float, str, int]]:
     )
     SKIP = {"샀어", "샀다", "먹었어", "했어", "원", "시간", "분", "만원"}
     for m in pattern.finditer(text):
-        item = m.group(1).strip()
+        item = _normalize_item_name(m.group(1))
         if item in SKIP or len(item) <= 1:
             continue
         qty = _parse_qty(m.group(2))
@@ -483,28 +487,29 @@ class RuleBasedAgent:
 
         # ── 소비 ─────────────────────────────────────────────
         if intent == "consume":
+            items = _parse_items(msg)
+            if items:
+                lines = [remove_from_fridge(item, qty) for item, qty, _, _ in items]
+                for item, qty, _, _ in items:
+                    cal = ITEM_CALORIES.get(item, 0)
+                    if cal:
+                        log_meal_calories(item, int(cal * qty))
+                return "\n".join(lines) + f"\n\n{get_today_calories()}"
+
             for meal in RECIPES:
                 if meal in msg:
                     return cook_meal(meal) + f"\n\n{get_today_calories()}"
-            items = _parse_items(msg)
-            if not items:
-                for meal, cal in RECIPE_CALORIES.items():
-                    if meal in msg:
-                        log_meal_calories(meal, cal)
-                        return f"✅ {meal} ({cal}kcal) 기록!\n\n{get_today_calories()}"
-                for item, cal in ITEM_CALORIES.items():
-                    if item in msg:
-                        qty = _parse_qty(msg)
-                        remove_from_fridge(item, qty)
-                        log_meal_calories(item, int(cal * qty))
-                        return f"✅ {item} {qty}개 소비!\n\n{get_today_calories()}"
-                return "뭘 먹었는지 알려주세요!\n예) 계란 2개 먹었어, 라면 먹었어"
-            lines = [remove_from_fridge(item, qty) for item, qty, _, _ in items]
-            for item, qty, _, _ in items:
-                cal = ITEM_CALORIES.get(item, 0)
-                if cal:
+            for meal, cal in RECIPE_CALORIES.items():
+                if meal in msg:
+                    log_meal_calories(meal, cal)
+                    return f"✅ {meal} ({cal}kcal) 기록!\n\n{get_today_calories()}"
+            for item, cal in ITEM_CALORIES.items():
+                if item in msg:
+                    qty = _parse_qty(msg)
+                    remove_from_fridge(item, qty)
                     log_meal_calories(item, int(cal * qty))
-            return "\n".join(lines) + f"\n\n{get_today_calories()}"
+                    return f"✅ {item} {qty}개 소비!\n\n{get_today_calories()}"
+            return "뭘 먹었는지 알려주세요!\n예) 계란 2개 먹었어, 라면 먹었어"
 
         # ── 청소 ─────────────────────────────────────────────
         if intent == "cleaning":
