@@ -54,7 +54,11 @@ def _parse_qty(text: str) -> float:
 
 
 def _normalize_item_name(item: str) -> str:
-    return re.sub(r'(을|를|은|는|이|가)$', '', item.strip())
+    item = item.strip()
+    item = re.sub(r'^(랑|와|과|하고)\s*', '', item)
+    item = re.sub(r'\s*(을|를|은|는|이|가)$', '', item)
+    item = re.sub(r'^(사고|사서|샀고)\s*', '', item)
+    return item.strip()
 
 
 def _parse_items(text: str) -> list[tuple[str, float, str, int]]:
@@ -74,6 +78,23 @@ def _parse_items(text: str) -> list[tuple[str, float, str, int]]:
         unit = m.group(3) or "개"
         expiry = EXPIRY_MAP.get(item, 7)
         results.append((item, qty, unit, expiry))
+    return results
+
+
+def _parse_items_without_qty(text: str) -> list[tuple[str, float, str, int]]:
+    item_text = re.sub(
+        r'(샀어|샀다|사왔어|사 왔어|구매했어|구매|장봐왔어|장 봐왔어|들여왔어)',
+        '',
+        text,
+    )
+    chunks = re.split(r'\s*(?:이랑|랑|와|과|하고|,|，|、|/)\s*', item_text)
+    results = []
+    known_items = set(EXPIRY_MAP) | set(ITEM_CALORIES) | {ing for recipe in RECIPES.values() for ing in recipe}
+    for chunk in chunks:
+        item = _normalize_item_name(chunk)
+        item = re.sub(r'\s+', ' ', item).strip()
+        if item and item in known_items:
+            results.append((item, 1.0, "개", EXPIRY_MAP.get(item, 7)))
     return results
 
 
@@ -174,6 +195,17 @@ def _parse_multi_cleaning(msg: str) -> list[tuple[str, str]]:
         if any(w in chunk for w in ["청소", "닦았", "정리"] + ROOMS):
             results.append((room, past_date))
     return results
+
+
+def _split_compound_actions(msg: str) -> list[str]:
+    if "사고" in msg and any(w in msg for w in ["먹었어", "먹었다", "먹을게", "먹을께"]):
+        left, right = msg.split("사고", 1)
+        return [f"{left.strip()} 샀어", right.strip()]
+    if "청소했고" in msg and any(w in msg for w in ["썼어", "썼다", "지출했어", "결제했어"]):
+        left, right = msg.split("청소했고", 1)
+        room = _detect_room(left)
+        return [f"{room} 청소했어", right.strip()]
+    return []
 
 
 def _detect_trash_type(text: str) -> str:
@@ -466,6 +498,9 @@ def _detect_intent_with_confidence(msg: str) -> tuple[str, float]:
 class RuleBasedAgent:
     def send(self, message: str) -> str:
         msg = message.strip()
+        parts = _split_compound_actions(msg)
+        if parts:
+            return "\n\n".join(self.send(part) for part in parts)
         intent, confidence = _detect_intent_with_confidence(msg)
         if confidence < 0.85 or intent == "unknown":
             return self._llm_fallback_placeholder(msg, intent, confidence)
@@ -480,6 +515,8 @@ class RuleBasedAgent:
                 qty = _parse_qty(msg)
                 return add_supply(supply, qty)
             items = _parse_items(msg)
+            if not items:
+                items = _parse_items_without_qty(msg)
             if not items:
                 return "어떤 재료를 얼마나 샀는지 알려주세요!\n예) 계란 10개, 우유 1개 샀어"
             results = [add_to_fridge(item, qty, unit, expiry) for item, qty, unit, expiry in items]
@@ -636,7 +673,7 @@ class RuleBasedAgent:
         if intent == "todo_add":
             due = _detect_due_date(msg)
             task = re.sub(r'(해야 해|해야해|기억해줘|잊지 마|잊지마|할 일 추가|가야 해|가야해|해야 함)', '', msg)
-            task = re.sub(r'(오늘|내일|모레|이번 주|이번주|\d+일 후|\d+주 후)', '', task).strip() or msg
+            task = re.sub(r'(오늘|내일|모레|까지|이번 주|이번주|\d+일 후|\d+주 후)', '', task).strip() or msg
             return add_todo(task, due)
 
         if intent == "todo_done":
