@@ -81,6 +81,7 @@ def infer_llm_action(message: str) -> dict[str, Any]:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or api_key in {"your_gemini_api_key_here", "여기에_API_키_입력"}:
         return _unknown("missing_gemini_api_key")
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
 
     try:
         from google import genai
@@ -115,7 +116,7 @@ DB 저장/삭제를 직접 했다고 말하지 않는다.
     try:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model=model,
             contents=prompt,
         )
         return parse_llm_json(getattr(response, "text", "") or "")

@@ -5,14 +5,26 @@ ROOM-OS는 자취생을 위한 로컬 생활관리 에이전트 웹앱입니다.
 ## 실행
 
 ```bash
+cd /Users/taewony5589/CODING/room-agent-gemini-fallback
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn main:app --reload
 ```
 
-Gemini fallback을 사용하려면 `.env` 파일을 만들고 다음 값을 넣습니다.
+브라우저에서 `http://127.0.0.1:8000`을 엽니다.
+
+Gemini fallback을 사용하려면 `.env` 파일을 만들고 무료 Gemini API 키를 넣습니다. 키는 코드에 직접 쓰지 않고, `.gitignore`에 포함된 `.env`에만 보관합니다.
+
+```bash
+cp .env.example .env
+```
+
+`.env`:
 
 ```bash
 GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-2.5-flash
 ```
 
 API 키가 없어도 기존 rule-based 기능은 그대로 동작합니다.
