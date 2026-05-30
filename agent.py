@@ -2,7 +2,7 @@ import re
 from datetime import date, timedelta
 from tools import (
     add_to_fridge, remove_from_fridge, get_fridge_status, cook_meal,
-    suggest_meals, suggest_meals_with_calorie_context, log_meal_calories, get_today_calories, get_shopping_list,
+    suggest_meals, list_all_recipes, list_recipes_by_ingredient, suggest_meals_with_calorie_context, log_meal_calories, get_today_calories, get_shopping_list,
     log_cleaning, get_cleaning_status, suggest_cleaning,
     log_laundry, get_laundry_status,
     add_package, mark_package_arrived, get_packages,
@@ -53,15 +53,51 @@ def _parse_qty(text: str) -> float:
     return 1.0
 
 
+def _strip_price_context(text: str) -> str:
+    text = re.sub(r'\d+\s*원\s*짜리', ' ', text)
+    text = re.sub(r'\d+\s*원\s*주고', ' ', text)
+    text = re.sub(r'\b\d+\s*원\b', ' ', text)
+    text = text.replace("오늘", " ").replace("지금", " ")
+    return re.sub(r'\s+', ' ', text).strip()
+
+
 def _normalize_item_name(item: str) -> str:
     item = item.strip()
+    item = _strip_price_context(item)
     item = re.sub(r'^(랑|와|과|하고)\s*', '', item)
     item = re.sub(r'\s*(을|를|은|는|이|가)$', '', item)
     item = re.sub(r'^(사고|사서|샀고)\s*', '', item)
+    if item == "쌀":
+        return "밥"
     return item.strip()
 
 
+def _known_items() -> set[str]:
+    return set(EXPIRY_MAP) | set(ITEM_CALORIES) | {ing for recipe in RECIPES.values() for ing in recipe}
+
+
+def _find_known_item(text: str) -> str:
+    clean = _strip_price_context(text)
+    for item in sorted(_known_items(), key=len, reverse=True):
+        if item in clean:
+            return item
+    return ""
+
+
+def _find_recipe_ingredient_query(text: str) -> str:
+    if not any(w in text for w in ["레시피", "만들 수", "만들수", "요리"]):
+        return ""
+    if not any(w in text for w in ["으로", "로", "가지고", "있는"]):
+        return ""
+    return _find_known_item(text)
+
+
+def _format_qty(qty: float) -> str:
+    return str(int(qty)) if float(qty).is_integer() else str(qty)
+
+
 def _parse_items(text: str) -> list[tuple[str, float, str, int]]:
+    text = _strip_price_context(text)
     results = []
     unit_pat = "|".join(UNITS)
     pattern = re.compile(
@@ -72,7 +108,7 @@ def _parse_items(text: str) -> list[tuple[str, float, str, int]]:
     SKIP = {"샀어", "샀다", "먹었어", "했어", "원", "시간", "분", "만원"}
     for m in pattern.finditer(text):
         item = _normalize_item_name(m.group(1))
-        if item in SKIP or len(item) <= 1:
+        if item in SKIP or (len(item) <= 1 and item not in _known_items()):
             continue
         qty = _parse_qty(m.group(2))
         unit = m.group(3) or "개"
@@ -82,6 +118,7 @@ def _parse_items(text: str) -> list[tuple[str, float, str, int]]:
 
 
 def _parse_items_without_qty(text: str) -> list[tuple[str, float, str, int]]:
+    text = _strip_price_context(text)
     item_text = re.sub(
         r'(샀어|샀다|사왔어|사 왔어|구매했어|구매|장봐왔어|장 봐왔어|들여왔어)',
         '',
@@ -89,11 +126,10 @@ def _parse_items_without_qty(text: str) -> list[tuple[str, float, str, int]]:
     )
     chunks = re.split(r'\s*(?:이랑|랑|와|과|하고|,|，|、|/)\s*', item_text)
     results = []
-    known_items = set(EXPIRY_MAP) | set(ITEM_CALORIES) | {ing for recipe in RECIPES.values() for ing in recipe}
     for chunk in chunks:
         item = _normalize_item_name(chunk)
         item = re.sub(r'\s+', ' ', item).strip()
-        if item and item in known_items:
+        if item and item in _known_items():
             results.append((item, 1.0, "개", EXPIRY_MAP.get(item, 7)))
     return results
 
@@ -198,6 +234,42 @@ def _parse_multi_cleaning(msg: str) -> list[tuple[str, str]]:
 
 
 def _split_compound_actions(msg: str) -> list[str]:
+    if any(w in msg for w in ["구매했고", "구매했어", "샀고", "사왔고"]) and any(w in msg for w in ["해 먹었어", "해먹었어", "먹었어", "먹을게"]):
+        match = re.search(r'(.+?)(?:구매했고|구매했어|샀고|사왔고)\s*(?:,|그리고|이제|지금)?\s*(.+)$', msg)
+        if match:
+            left, right = match.groups()
+            return [f"{left.strip()} 샀어", right.strip()]
+
+    if "내일" in msg and "운동" in msg and any(w in msg for w in ["왔고", "왔어", "하고 왔", "하고왔"]):
+        future = msg.split("내일", 1)[1].strip()
+        future = re.sub(r'^(은|는|에|엔)\s*', '', future).strip()
+        future = future.replace("운동갈", "운동 갈")
+        future = re.sub(r'(갈거야|갈 거야|갈 예정이야|갈 예정)', '가야 해', future)
+        if "운동" in future and not any(w in future for w in ["가야 해", "해야 해", "해야해"]):
+            future = f"{future} 가야 해"
+        return ["운동했어", f"내일 {future}"]
+
+    buy_then_eat = re.search(
+        r'^(?:(\d+)\s*원\s*주고\s*)?(.+?)\s*사서\s*(?:지금\s*)?(.+)$',
+        msg,
+    )
+    if buy_then_eat and any(w in buy_then_eat.group(3) for w in ["먹었어", "먹었다", "먹을게", "먹을께", "끓여먹", "끓여 먹"]):
+        amount, item_part, after = buy_then_eat.groups()
+        item = _find_known_item(item_part) or _find_known_item(after)
+        if not item:
+            return []
+        clean_item_part = _strip_price_context(item_part)
+        buy_qty = _parse_qty(clean_item_part)
+        eat_qty = _parse_qty(after)
+        parts = []
+        unit_price = re.search(r'(\d+)\s*원\s*짜리', item_part)
+        if unit_price:
+            parts.append(f"{int(unit_price.group(1)) * int(buy_qty)}원 식비로 썼어")
+        elif amount:
+            parts.append(f"{amount}원 식비로 썼어")
+        parts.append(f"{item} {_format_qty(buy_qty)}개 샀어")
+        parts.append(f"{item} {_format_qty(eat_qty)}개 먹었어")
+        return parts
     if "사고" in msg and any(w in msg for w in ["먹었어", "먹었다", "먹을게", "먹을께"]):
         left, right = msg.split("사고", 1)
         return [f"{left.strip()} 샀어", right.strip()]
@@ -280,6 +352,10 @@ def _check_recipe_ingredients(meal_name: str) -> str:
 
 def _detect_intent(msg: str) -> str:
     # ── 1단계: 복합 키워드 (가장 구체적) ──────────────────────
+
+    # 인사
+    if any(w in msg for w in ["안녕", "하이", "안녕하세요", "ㅎㅇ", "좋은 아침", "좋은아침", "굿모닝", "반가워"]):
+        return "greeting"
 
     # 수입 (월급/용돈 + 들어왔어/받았어)
     if any(s in msg for s in INCOME_SOURCES):
@@ -405,6 +481,10 @@ def _detect_intent(msg: str) -> str:
     if any(w in msg for w in ["뭐 먹을까", "메뉴 추천", "저녁 뭐", "점심 뭐", "아침 뭐",
                                "뭐 해먹", "오늘 뭐 먹", "먹고 싶어", "먹고싶어"]):
         return "suggest_meal"
+    if _find_recipe_ingredient_query(msg):
+        return "ingredient_recipes"
+    if "레시피" in msg and any(w in msg for w in ["전체", "목록", "리스트", "보여", "알려", "뭐 있어", "가지고"]):
+        return "recipe_list"
     if any(w in msg for w in ["먹을래"]):
         # 특정 레시피 이름 있으면 recipe_check
         if any(meal in msg for meal in RECIPES):
@@ -475,7 +555,8 @@ def _detect_intent_with_confidence(msg: str) -> tuple[str, float]:
         "laundry_status", "package_status", "bill_status",
         "expense_summary", "income_status", "exercise_summary",
         "supply_status", "todo_list", "sleep_summary", "trash_status",
-        "expiry_check", "shopping", "calories", "help",
+        "expiry_check", "shopping", "calories", "help", "greeting", "recipe_list",
+        "ingredient_recipes",
     }
 
     ambiguous_words = [
@@ -500,15 +581,54 @@ def _detect_intent_with_confidence(msg: str) -> tuple[str, float]:
 # ══════════════════════════════════════════════════════════════
 
 class RuleBasedAgent:
-    def send(self, message: str) -> str:
+    def send(self, message: str, include_debug: bool = True) -> str:
         msg = message.strip()
         parts = _split_compound_actions(msg)
         if parts:
-            return "\n\n".join(self.send(part) for part in parts)
+            reply = "\n\n".join(self.send(part, include_debug=False) for part in parts)
+            return self._with_processing_info(
+                reply,
+                "compound",
+                0.95,
+                "Rule-Based 복합 처리",
+                parts,
+            ) if include_debug else reply
         intent, confidence = _detect_intent_with_confidence(msg)
         if confidence < 0.85 or intent == "unknown":
-            return self._llm_fallback_placeholder(msg, intent, confidence)
-        return self._handle(intent, msg)
+            reply = self._llm_fallback_placeholder(msg, intent, confidence)
+            return self._with_processing_info(
+                reply,
+                intent,
+                confidence,
+                "LLM fallback 시도",
+            ) if include_debug else reply
+        reply = self._handle(intent, msg)
+        return self._with_processing_info(
+            reply,
+            intent,
+            confidence,
+            "Rule-Based 기능으로 처리됨",
+        ) if include_debug else reply
+
+    def _with_processing_info(
+        self,
+        reply: str,
+        intent: str,
+        confidence: float,
+        route: str,
+        parts=None,
+    ) -> str:
+        status = "✅ 기능으로 처리됨" if confidence >= 0.85 and intent != "unknown" else "⚠️ 기능 확정 실패"
+        lines = [
+            "🧠 처리 정보",
+            f"- intent: {intent}",
+            f"- confidence: {confidence:.2f}",
+            f"- 처리 경로: {route}",
+            f"- 결과: {status}",
+        ]
+        if parts:
+            lines.append("- 나눈 문장: " + " / ".join(parts))
+        return "\n".join(lines) + "\n\n" + reply
 
     def _handle(self, intent: str, msg: str) -> str:  # noqa: C901
 
@@ -726,6 +846,13 @@ class RuleBasedAgent:
                     return _check_recipe_ingredients(meal)
             return suggest_meals()
 
+        if intent == "recipe_list":
+            return list_all_recipes()
+
+        if intent == "ingredient_recipes":
+            ingredient = _find_recipe_ingredient_query(msg)
+            return list_recipes_by_ingredient(ingredient) if ingredient else list_all_recipes()
+
         if intent == "shopping":
             return get_shopping_list()
 
@@ -742,6 +869,9 @@ class RuleBasedAgent:
 
         if intent == "help":
             return self._help()
+
+        if intent == "greeting":
+            return "안녕하세요! 무엇을 도와드릴까요?"
 
         return self._smart_fallback(msg)
 
@@ -782,6 +912,7 @@ class RuleBasedAgent:
   • "계란 볶음밥 만들어 먹었어"  → 레시피 재료 자동 차감
   • "냉장고 상태 보여줘"  /  "유통기한 확인해줘"
   • "오늘 저녁 뭐 먹을까?"  /  "파스타 재료 있어?"
+  • "전체 레시피 보여줘"  → 가지고 있는 모든 레시피 확인
   • "장보기 리스트"  /  "오늘 칼로리 얼마야?"
 
 🧹 청소/세탁

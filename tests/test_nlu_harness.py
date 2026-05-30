@@ -101,6 +101,10 @@ class TestNLUHarness(unittest.TestCase):
         row = self.conn.execute("SELECT COUNT(*) as count FROM sleep_log").fetchone()
         return row["count"] if row else 0
 
+    def _get_exercise_log_count(self):
+        row = self.conn.execute("SELECT COUNT(*) as count FROM exercises").fetchone()
+        return row["count"] if row else 0
+
     def _get_cleaning_log_count(self, room):
         row = self.conn.execute("SELECT COUNT(*) as count FROM cleaning_log WHERE room = ?", (room,)).fetchone()
         return row["count"] if row else 0
@@ -401,3 +405,132 @@ class TestNLUHarness(unittest.TestCase):
         self.assertIn("칼로리 고려 저녁 추천", response)
         self.assertIn("가벼운", response)
         self.assertNotEqual(response.splitlines()[0], "🔥 오늘 칼로리")
+
+    def test_greeting_is_handled_without_llm_fallback(self):
+        for message in ["안녕", "좋은 아침이야", "굿모닝"]:
+            with self.subTest(message=message):
+                response = self.agent.send(message)
+
+                self._assert_no_llm_fallback(response)
+                self.assertIn("confidence: 0.85", response)
+                self.assertIn("Rule-Based 기능으로 처리됨", response)
+                self.assertIn("기능으로 처리됨", response)
+                self.assertIn("안녕하세요", response)
+                self.assertIn("무엇을 도와드릴까요", response)
+
+    def test_buy_ramen_then_eat_with_price_in_one_sentence(self):
+        initial_ramen_qty = self._get_fridge_quantity("라면")
+        initial_expense_total = self._get_expense_summary_total()
+
+        response = self.agent.send("500원 주고 라면 한개 사서 지금 끓여먹었어")
+
+        self._assert_no_llm_fallback(response)
+        self.assertIn("intent: compound", response)
+        self.assertIn("기능으로 처리됨", response)
+        self.assertIn("500원", response)
+        self.assertIn("라면 1.0개 냉장고 입고", response)
+        self.assertIn("라면 1.0개 소비", response)
+        self.assertEqual(self._get_fridge_quantity("라면"), initial_ramen_qty)
+        self.assertEqual(self._get_expense_summary_total(), initial_expense_total + 500)
+        self.assertGreater(self._get_meal_log_count("라면"), 0)
+
+    def test_buy_two_ramen_then_eat_one_with_unit_price(self):
+        initial_ramen_qty = self._get_fridge_quantity("라면")
+        initial_expense_total = self._get_expense_summary_total()
+
+        response = self.agent.send("오늘 500원짜리 라면을 두개 사서 한개 끓여먹었어")
+
+        self._assert_no_llm_fallback(response)
+        self.assertIn("intent: compound", response)
+        self.assertIn("나눈 문장: 1000원 식비로 썼어 / 라면 2개 샀어 / 라면 1개 먹었어", response)
+        self.assertIn("1,000원", response)
+        self.assertIn("라면 2.0개 냉장고 입고", response)
+        self.assertIn("라면 1.0개 소비", response)
+        self.assertEqual(self._get_fridge_quantity("라면"), initial_ramen_qty + 1)
+        self.assertEqual(self._get_expense_summary_total(), initial_expense_total + 1000)
+        self.assertGreater(self._get_meal_log_count("라면"), 0)
+
+    def test_exercise_log_and_tomorrow_exercise_todo_in_one_sentence(self):
+        initial_exercise_count = self._get_exercise_log_count()
+        initial_todo_count = self._get_todo_count(done=0)
+        tomorrow_iso = (date.today() + timedelta(days=1)).isoformat()
+
+        response = self.agent.send("늘 14시에 운동하고 왔고 내일은 오후 3시에 운동갈거야")
+
+        self._assert_no_llm_fallback(response)
+        self.assertIn("intent: compound", response)
+        self.assertIn("운동했어", response)
+        self.assertIn("내일 오후 3시에 운동 가야 해", response)
+        self.assertIn("💪 운동 30분 기록", response)
+        self.assertIn("오후 3시에 운동", response)
+        self.assertIn(tomorrow_iso, response)
+        self.assertEqual(self._get_exercise_log_count(), initial_exercise_count + 1)
+        self.assertEqual(self._get_todo_count(done=0), initial_todo_count + 1)
+        todo = self.conn.execute(
+            "SELECT task, due_date FROM todos ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+        self.assertEqual(todo["task"], "오후 3시에 운동")
+        self.assertEqual(todo["due_date"], tomorrow_iso)
+
+    def test_recipe_list_shows_all_available_recipes(self):
+        response = self.agent.send("전체 레시피 보여줘")
+
+        self._assert_no_llm_fallback(response)
+        self.assertIn("intent: recipe_list", response)
+        self.assertIn("전체 레시피 목록", response)
+        self.assertIn("계란 볶음밥", response)
+        self.assertIn("라면", response)
+        self.assertIn("토마토 파스타", response)
+        self.assertIn("재료:", response)
+
+    def test_recipe_search_by_egg_ingredient(self):
+        self._add_fridge_item("계란", 10)
+
+        response = self.agent.send("계란으로 만들 수 있는 레시피 알려줘")
+
+        self._assert_no_llm_fallback(response)
+        self.assertIn("intent: ingredient_recipes", response)
+        self.assertIn("계란으로 만들 수 있는 레시피", response)
+        self.assertIn("계란 볶음밥", response)
+        self.assertIn("계란 후라이", response)
+        self.assertIn("현재 상태:", response)
+        self.assertNotIn("우유 시리얼", response)
+
+    def test_purchase_rice_variants(self):
+        cases = [
+            ("밥 2개 샀어", 2),
+            ("쌀을 2개 샀어", 2),
+            ("밥 1공기 샀어", 1),
+        ]
+        for message, qty in cases:
+            with self.subTest(message=message):
+                initial_rice_qty = self._get_fridge_quantity("밥")
+
+                response = self.agent.send(message)
+
+                self._assert_no_llm_fallback(response)
+                self.assertIn("intent: purchase", response)
+                self.assertIn(f"밥 {float(qty)}", response)
+                self.assertEqual(self._get_fridge_quantity("밥"), initial_rice_qty + qty)
+
+    def test_purchase_vegetable_fried_rice_ingredients_then_cook(self):
+        self._add_fridge_item("계란", 10)
+        initial_carrot_qty = self._get_fridge_quantity("당근")
+        initial_onion_qty = self._get_fridge_quantity("양파")
+        initial_rice_qty = self._get_fridge_quantity("밥")
+        initial_egg_qty = self._get_fridge_quantity("계란")
+        initial_meal_count = self._get_meal_log_count("야채 볶음밥")
+
+        response = self.agent.send("당근 1개 양파 1개 밥 1개 구매했고, 지금 야채 볶음밥 하나 해 먹었어")
+
+        self._assert_no_llm_fallback(response)
+        self.assertIn("intent: compound", response)
+        self.assertIn("당근 1.0개 냉장고 입고", response)
+        self.assertIn("양파 1.0개 냉장고 입고", response)
+        self.assertIn("밥 1.0개 냉장고 입고", response)
+        self.assertIn("야채 볶음밥 완성!", response)
+        self.assertEqual(self._get_fridge_quantity("당근"), initial_carrot_qty + 0.5)
+        self.assertEqual(self._get_fridge_quantity("양파"), initial_onion_qty + 0.5)
+        self.assertEqual(self._get_fridge_quantity("밥"), initial_rice_qty)
+        self.assertEqual(self._get_fridge_quantity("계란"), initial_egg_qty - 1)
+        self.assertEqual(self._get_meal_log_count("야채 볶음밥"), initial_meal_count + 1)

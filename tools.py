@@ -252,6 +252,56 @@ def suggest_meals() -> str:
     return "\n".join(lines)
 
 
+def list_all_recipes() -> str:
+    """등록된 모든 레시피와 필요 재료를 보여줍니다."""
+    lines = [f"📖 전체 레시피 목록 ({len(RECIPES)}개)\n"]
+    for idx, (meal, ingredients) in enumerate(RECIPES.items(), start=1):
+        cal = RECIPE_CALORIES.get(meal, 0)
+        ingredient_text = ", ".join(
+            f"{item} {qty:g}개" for item, qty in ingredients.items()
+        )
+        calorie_text = f" / 약 {cal}kcal" if cal else ""
+        lines.append(f"{idx}. {meal}{calorie_text}")
+        lines.append(f"   재료: {ingredient_text}")
+    lines.append("\n원하는 메뉴가 있으면 '계란 볶음밥 재료 있어?'처럼 물어보세요.")
+    return "\n".join(lines)
+
+
+def list_recipes_by_ingredient(ingredient: str) -> str:
+    """특정 재료가 들어가는 레시피를 현재 냉장고 상태와 함께 보여줍니다."""
+    matches = [
+        (meal, ingredients)
+        for meal, ingredients in RECIPES.items()
+        if ingredient in ingredients
+    ]
+    if not matches:
+        return f"'{ingredient}'이 들어가는 등록 레시피가 아직 없어요."
+
+    with get_conn() as conn:
+        inv = {
+            r["item"]: r["quantity"]
+            for r in conn.execute("SELECT item, quantity FROM fridge").fetchall()
+        }
+
+    lines = [f"📖 {ingredient}으로 만들 수 있는 레시피 ({len(matches)}개)\n"]
+    for idx, (meal, ingredients) in enumerate(matches, start=1):
+        cal = RECIPE_CALORIES.get(meal, 0)
+        missing = [
+            f"{item} {need:g}개"
+            for item, need in ingredients.items()
+            if inv.get(item, 0) < need
+        ]
+        ingredient_text = ", ".join(
+            f"{item} {need:g}개" for item, need in ingredients.items()
+        )
+        status = "지금 가능" if not missing else "부족: " + ", ".join(missing)
+        calorie_text = f" / 약 {cal}kcal" if cal else ""
+        lines.append(f"{idx}. {meal}{calorie_text}")
+        lines.append(f"   재료: {ingredient_text}")
+        lines.append(f"   현재 상태: {status}")
+    return "\n".join(lines)
+
+
 def suggest_meals_with_calorie_context() -> str:
     """오늘 섭취 칼로리를 고려해 냉장고 재료 기반 메뉴를 추천."""
     today = date.today().isoformat()
