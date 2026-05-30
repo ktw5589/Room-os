@@ -173,6 +173,16 @@ def remove_from_fridge(item: str, quantity: float) -> str:
         return f"✅ {item} {quantity}{row['unit']} 소비 → 잔여 {remaining}{row['unit']}"
 
 
+def clear_fridge() -> str:
+    """냉장고 재고를 전부 비웁니다."""
+    with get_conn() as conn:
+        count = conn.execute("SELECT COUNT(*) AS count FROM fridge").fetchone()["count"]
+        conn.execute("DELETE FROM fridge")
+    if count == 0:
+        return "냉장고가 이미 비어있습니다."
+    return f"🧹 냉장고를 비웠습니다. 삭제된 재고: {count}종"
+
+
 def get_fridge_status() -> str:
     """냉장고 재고 + 공간 사용률 반환."""
     with get_conn() as conn:

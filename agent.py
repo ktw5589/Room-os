@@ -1,7 +1,7 @@
 import re
 from datetime import date, timedelta
 from tools import (
-    add_to_fridge, remove_from_fridge, get_fridge_status, cook_meal,
+    add_to_fridge, remove_from_fridge, clear_fridge, get_fridge_status, cook_meal,
     suggest_meals, list_all_recipes, list_recipes_by_ingredient, suggest_meals_with_calorie_context, log_meal_calories, get_today_calories, get_shopping_list,
     log_cleaning, get_cleaning_status, suggest_cleaning,
     log_laundry, get_laundry_status,
@@ -37,6 +37,7 @@ SUPPLY_KEYWORDS = [
 INCOME_SOURCES = ["월급", "용돈", "알바비", "장학금", "보너스", "부수입", "수입", "월급날", "아르바이트비"]
 BILL_TYPES = ["전기", "가스", "수도", "인터넷", "월세", "관리비", "도시가스"]
 PACKAGE_WORDS = ["택배", "배송", "소포", "박스", "쿠팡", "네이버", "11번가", "지마켓", "옥션", "배달"]
+MAX_SINGLE_ACTION_QTY = 100
 
 
 # ══════════════════════════════════════════════════════════════
@@ -51,6 +52,28 @@ def _parse_qty(text: str) -> float:
         if word in text:
             return float(val)
     return 1.0
+
+
+def _explicit_quantities(text: str) -> list[float]:
+    clean = _strip_price_context(text)
+    unit_pat = "|".join(UNITS)
+    pattern = re.compile(
+        r'((?:\d+\.?\d*)|(?:' + '|'.join(KOR_NUMS.keys()) + r'))\s*'
+        r'(' + unit_pat + r')'
+    )
+    return [_parse_qty(m.group(1)) for m in pattern.finditer(clean)]
+
+
+def _quantity_guard_message(text: str) -> str:
+    too_large = [qty for qty in _explicit_quantities(text) if qty > MAX_SINGLE_ACTION_QTY]
+    if not too_large:
+        return ""
+    max_qty = _format_qty(max(too_large))
+    return (
+        f"⚠️ 수량이 너무 커서 자동 처리하지 않았어요. ({max_qty}개)\n"
+        f"한 번에 처리할 수 있는 수량은 최대 {MAX_SINGLE_ACTION_QTY}개입니다.\n"
+        "정말 필요한 경우 수량을 나눠서 입력해주세요."
+    )
 
 
 def _strip_price_context(text: str) -> str:
@@ -474,6 +497,8 @@ def _detect_intent(msg: str) -> str:
     if any(w in msg for w in ["할 일", "해야 할", "오늘 할 거", "일정 뭐", "뭐 해야", "할일", "할일 뭐"]):
         return "todo_list"
 
+    if "냉장고" in msg and any(w in msg for w in ["비워", "비우", "초기화", "싹 지워", "전부 지워", "다 지워"]):
+        return "fridge_clear"
     if any(w in msg for w in ["냉장고", "재고", "뭐 있어", "뭐가 있어", "상태 보여", "재료 뭐"]):
         return "fridge_status"
     if any(w in msg for w in ["유통기한", "만료", "곧 떨어져", "오래된 거", "빨리 먹어야"]):
@@ -551,7 +576,7 @@ def _detect_intent_with_confidence(msg: str) -> tuple[str, float]:
         "supply_use", "todo_add", "todo_done", "sleep_log", "trash_log",
     }
     normal_confidence = {
-        "fridge_status", "cleaning_status", "cleaning_suggest",
+        "fridge_status", "fridge_clear", "cleaning_status", "cleaning_suggest",
         "laundry_status", "package_status", "bill_status",
         "expense_summary", "income_status", "exercise_summary",
         "supply_status", "todo_list", "sleep_summary", "trash_status",
@@ -618,7 +643,10 @@ class RuleBasedAgent:
         route: str,
         parts=None,
     ) -> str:
-        status = "✅ 기능으로 처리됨" if confidence >= 0.85 and intent != "unknown" else "⚠️ 기능 확정 실패"
+        if reply.startswith("⚠️ 수량이 너무 커서"):
+            status = "🛡️ Guardrail로 차단됨"
+        else:
+            status = "✅ 기능으로 처리됨" if confidence >= 0.85 and intent != "unknown" else "⚠️ 기능 확정 실패"
         lines = [
             "🧠 처리 정보",
             f"- intent: {intent}",
@@ -634,6 +662,9 @@ class RuleBasedAgent:
 
         # ── 냉장고 구매 ──────────────────────────────────────
         if intent == "purchase":
+            guard = _quantity_guard_message(msg)
+            if guard:
+                return guard
             supply = _detect_supply(msg)
             if supply:
                 qty = _parse_qty(msg)
@@ -652,6 +683,9 @@ class RuleBasedAgent:
 
         # ── 요리 ─────────────────────────────────────────────
         if intent == "cook":
+            guard = _quantity_guard_message(msg)
+            if guard:
+                return guard
             meal = _find_recipe(msg)
             if meal:
                 return cook_meal(meal) + f"\n\n{get_today_calories()}"
@@ -659,6 +693,9 @@ class RuleBasedAgent:
 
         # ── 소비 ─────────────────────────────────────────────
         if intent == "consume":
+            guard = _quantity_guard_message(msg)
+            if guard:
+                return guard
             meal = _find_recipe(msg)
             if meal and (" " in meal or any(w in msg for w in ["요리", "만들", "해먹", "볶아", "끓여", "구워"])):
                 return cook_meal(meal) + f"\n\n{get_today_calories()}"
@@ -826,6 +863,9 @@ class RuleBasedAgent:
             return get_trash_status()
 
         # ── 냉장고/식사 ──────────────────────────────────────
+        if intent == "fridge_clear":
+            return clear_fridge()
+
         if intent == "fridge_status":
             return get_fridge_status()
 
@@ -910,6 +950,7 @@ class RuleBasedAgent:
   • "계란 10개, 우유 1개 샀어"  → 냉장고 입고
   • "라면 먹었어"  → 재고 차감 + 칼로리 기록
   • "계란 볶음밥 만들어 먹었어"  → 레시피 재료 자동 차감
+  • "냉장고 비워줘"  → 냉장고 재고 전체 삭제
   • "냉장고 상태 보여줘"  /  "유통기한 확인해줘"
   • "오늘 저녁 뭐 먹을까?"  /  "파스타 재료 있어?"
   • "전체 레시피 보여줘"  → 가지고 있는 모든 레시피 확인

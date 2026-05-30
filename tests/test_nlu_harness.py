@@ -125,6 +125,30 @@ class TestNLUHarness(unittest.TestCase):
         self.assertEqual(self._get_fridge_quantity("라면"), initial_ramen_qty - 10)
         self.assertGreater(self._get_meal_log_count("라면"), 0)
 
+    def test_reject_unrealistic_recipe_quantity(self):
+        self._add_fridge_item("계란", 10)
+        initial_egg_qty = self._get_fridge_quantity("계란")
+
+        response = self.agent.send("계란 후라이 250000102개 먹었어")
+
+        self._assert_no_llm_fallback(response)
+        self.assertIn("Guardrail로 차단됨", response)
+        self.assertIn("수량이 너무 커서 자동 처리하지 않았어요", response)
+        self.assertEqual(self._get_fridge_quantity("계란"), initial_egg_qty)
+        self.assertEqual(self._get_meal_log_count("계란 후라이"), 0)
+
+    def test_clear_fridge_removes_all_inventory(self):
+        self._add_fridge_item("계란", 10)
+        self._add_fridge_item("라면", 3)
+
+        response = self.agent.send("냉장고 비워줘")
+
+        self._assert_no_llm_fallback(response)
+        self.assertIn("intent: fridge_clear", response)
+        self.assertIn("냉장고를 비웠습니다", response)
+        count = self.conn.execute("SELECT COUNT(*) AS count FROM fridge").fetchone()["count"]
+        self.assertEqual(count, 0)
+
     # 2. 배고픈데 계란 볶음밥 하나 먹을게 → 계란 볶음밥 레시피 실행
     def test_cook_egg_fried_rice_existing(self):
         # Ensure enough ingredients

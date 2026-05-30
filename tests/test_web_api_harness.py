@@ -53,6 +53,8 @@ class TestWebApiHarness(unittest.TestCase):
         self.assertNotIn("자취방 생활 에이전트", html)
         self.assertIn("id=\"fridge-status\"", html)
         self.assertIn("id=\"cleaning-status\"", html)
+        self.assertIn("냉장고 비워줘", html)
+        self.assertIn("냉장고 비우기", html)
         self.assertIn("전체 레시피 보여줘", html)
         self.assertIn("전체 레시피", html)
         self.assertIn("오늘 청소 추천해줘", html)
